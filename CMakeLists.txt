@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(capture_view
-  VERSION 0.2.1
+  VERSION 0.2.2
   DESCRIPTION "Low-latency HDMI USB capture-card viewer"
   LANGUAGES CXX)
 
@@ -148,6 +148,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/frame.cpp
     src/log.cpp
     src/v4l2_capture.cpp
+    src/v4l2_output.cpp
   )
   target_include_directories(capture-view-linux-tests PRIVATE src)
   target_link_libraries(capture-view-linux-tests PRIVATE PkgConfig::PIPEWIRE)

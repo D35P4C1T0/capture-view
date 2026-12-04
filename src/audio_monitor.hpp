@@ -61,8 +61,9 @@ private:
   void input_process();
   void output_process();
   void virtual_source_process();
+  void process_output_stream(pw_stream* stream, std::atomic<uint64_t>& frame_counter, uint64_t& read_frame,
+                             bool& prebuffering, bool primary);
   void write_samples(const float* samples, uint32_t frames);
-  void read_samples(float* samples, uint32_t frames);
   void read_samples_for(float* samples, uint32_t frames, uint64_t& read_frame, bool& prebuffering,
                         bool count_underruns);
   void write_test_tone(float* samples, uint32_t frames);

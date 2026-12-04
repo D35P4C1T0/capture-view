@@ -39,13 +39,15 @@ void test_cli_parses_capture_options() {
 }
 
 void test_cli_rejects_invalid_size() {
-  bool threw = false;
-  try {
-    (void)parse({"capture-view", "--size", "1920"});
-  } catch (const cv::AppError&) {
-    threw = true;
+  for (const auto& bad : {"1920", "0x720", "1280x0", "0x0"}) {
+    bool threw = false;
+    try {
+      (void)parse({"capture-view", "--size", bad});
+    } catch (const cv::AppError&) {
+      threw = true;
+    }
+    require(threw, "invalid or zero size did not throw");
   }
-  require(threw, "invalid size did not throw");
 }
 
 void test_h264_format_mapping() {
@@ -88,6 +90,11 @@ void test_rgba_to_output_formats_resize_buffers() {
   std::vector<std::byte> nv12;
   cv::convert_rgba_to_nv12(frame, nv12);
   require(nv12.size() == 6, "NV12 buffer size is wrong");
+  // Check luma of red (82), green (144), blue (41), white (235) and chroma bytes.
+  require(static_cast<uint8_t>(nv12[0]) == 82 && static_cast<uint8_t>(nv12[1]) == 144 &&
+              static_cast<uint8_t>(nv12[2]) == 41 && static_cast<uint8_t>(nv12[3]) == 235 &&
+              static_cast<uint8_t>(nv12[4]) == 128 && static_cast<uint8_t>(nv12[5]) == 128,
+          "NV12 conversion produced wrong Y/UV values");
 }
 
 void test_padded_raw_frames() {
@@ -148,10 +155,12 @@ void test_config_and_viewer_handoff() {
     {
       std::ofstream file("settings.toml", std::ios::app);
       file << "audio_input = \"input #2 \\\"name\\\"\" # real comment\n";
+      file << "width = 0\nheight = 0\n";
     }
     loaded = {};
     cv::load_config(loaded);
     require(loaded.audio_input == "input #2 \"name\"", "quoted hash or trailing comment was parsed incorrectly");
+    require(loaded.size.width > 0 && loaded.size.height > 0, "zero size in config overwrote valid dimensions");
 
     options.profile = "console";
     options.no_config = false;

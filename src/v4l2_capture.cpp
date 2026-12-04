@@ -96,10 +96,11 @@ void V4l2Capture::open_device() {
   if (xioctl(fd_.get(), VIDIOC_QUERYCAP, &cap) != 0) {
     throw AppError(errno_message("VIDIOC_QUERYCAP failed"));
   }
-  if ((cap.capabilities & V4L2_CAP_VIDEO_CAPTURE) == 0) {
+  const uint32_t caps = (cap.capabilities & V4L2_CAP_DEVICE_CAPS) != 0 ? cap.device_caps : cap.capabilities;
+  if ((caps & V4L2_CAP_VIDEO_CAPTURE) == 0) {
     throw AppError(config_.device + " is not a single-plane V4L2 capture device");
   }
-  if ((cap.capabilities & V4L2_CAP_STREAMING) == 0) {
+  if ((caps & V4L2_CAP_STREAMING) == 0) {
     throw AppError(config_.device + " does not support streaming I/O");
   }
 }

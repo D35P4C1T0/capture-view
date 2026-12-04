@@ -23,6 +23,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -43,7 +44,6 @@ struct LoopStats {
   double fps = 0.0;
   double frame_interval_ms = 0.0;
   double frame_jitter_ms = 0.0;
-  double frame_jitter_stddev_ms = 0.0;
   double render_latency_ms = 0.0;
   double frame_age_ms = 0.0;
 };
@@ -213,7 +213,6 @@ void record_frame_timing(LoopStats& stats, uint32_t target_fps) {
     stats.frame_interval_ms = elapsed_ms(stats.last_render, now);
     const double target_ms = target_fps == 0 ? 0.0 : 1000.0 / static_cast<double>(target_fps);
     stats.frame_jitter_ms = target_ms == 0.0 ? 0.0 : std::abs(stats.frame_interval_ms - target_ms);
-    stats.frame_jitter_stddev_ms = 0.0;
   }
   stats.last_render = now;
 }
@@ -233,7 +232,7 @@ void maybe_log_runtime_stats(LoopStats& loop, CaptureStats capture, RenderStats 
               " upload_ms=", render.upload_ms, " present_ms=", render.present_ms,
               " render_latency_ms=", loop.render_latency_ms, " frame_age_ms=", loop.frame_age_ms,
               " frame_ms=", loop.frame_interval_ms, " jitter_ms=", loop.frame_jitter_ms,
-              " jitter_stddev_ms=", loop.frame_jitter_stddev_ms, " audio_ring_ms=", audio_latency_ms,
+              " audio_ring_ms=", audio_latency_ms,
               " audio_underruns=", audio->underruns, " audio_overruns=", audio->overruns,
               " audio_input_frames=", audio->input_frames, " audio_output_frames=", audio->output_frames,
               " audio_virtual_frames=", audio->virtual_source_frames);
@@ -242,17 +241,23 @@ void maybe_log_runtime_stats(LoopStats& loop, CaptureStats capture, RenderStats 
               " dropped=", capture.dropped, " decode_errors=", loop.decode_errors, " decode_ms=", loop.decode_ms,
               " upload_ms=", render.upload_ms, " present_ms=", render.present_ms,
               " render_latency_ms=", loop.render_latency_ms, " frame_age_ms=", loop.frame_age_ms,
-              " frame_ms=", loop.frame_interval_ms, " jitter_ms=", loop.frame_jitter_ms,
-              " jitter_stddev_ms=", loop.frame_jitter_stddev_ms);
+              " frame_ms=", loop.frame_interval_ms, " jitter_ms=", loop.frame_jitter_ms);
   }
 }
 
-RgbaFrame* decode_frame(FrameView frame, MjpegDecoder& mjpeg, H264Decoder& h264, RgbaFrame& rgba, LoopStats& stats) {
+RgbaFrame* decode_frame(FrameView frame, std::optional<MjpegDecoder>& mjpeg, std::optional<H264Decoder>& h264,
+                        RgbaFrame& rgba, LoopStats& stats) {
   const auto start = Clock::now();
   if (frame.format == PixelFormat::Mjpeg) {
-    mjpeg.decode(frame, rgba);
+    if (!mjpeg) {
+      mjpeg.emplace();
+    }
+    mjpeg->decode(frame, rgba);
   } else if (frame.format == PixelFormat::H264) {
-    if (!h264.decode(frame, rgba)) {
+    if (!h264) {
+      h264.emplace();
+    }
+    if (!h264->decode(frame, rgba)) {
       stats.decode_ms = elapsed_ms(start, Clock::now());
       return nullptr;
     }
@@ -513,7 +518,7 @@ int run_test_pattern(CliOptions& options) {
     float volume_delta = 0.0F;
     running = renderer.handle_events(restart, audio_restart, mute, volume_delta);
     apply_audio_controls(audio.get(), options, mute, volume_delta, volume, muted);
-    auto frame = pattern.next();
+    const auto& frame = pattern.next();
     if (video_output) {
       video_output->write_frame(frame);
     }
@@ -596,8 +601,8 @@ int run_capture(CliOptions& options) {
       audio.reset();
     }
   }
-  MjpegDecoder mjpeg;
-  H264Decoder h264;
+  std::optional<MjpegDecoder> mjpeg;
+  std::optional<H264Decoder> h264;
   RgbaFrame rgba;
   LoopStats stats;
   uint64_t last_tune_underruns = 0;
@@ -639,9 +644,13 @@ int run_capture(CliOptions& options) {
     stats.frame_age_ms =
         frame->captured_at.time_since_epoch().count() == 0 ? 0.0 : elapsed_ms(frame->captured_at, Clock::now());
 
-    const bool mjpeg_output_passthrough = video_output && options.video_output_format == "mjpeg";
+    const bool raw_output_passthrough =
+        video_output && ((options.video_output_format == "mjpeg" && frame->format == PixelFormat::Mjpeg) ||
+                         (options.video_output_format == "yuyv" && frame->format == PixelFormat::Yuyv) ||
+                         (options.video_output_format == "nv12" && frame->format == PixelFormat::Nv12));
     const bool can_render_raw =
-        !video_output && (frame->format == PixelFormat::Yuyv || frame->format == PixelFormat::Nv12);
+        (!video_output || raw_output_passthrough) &&
+        (frame->format == PixelFormat::Yuyv || frame->format == PixelFormat::Nv12);
     const RgbaFrame* decoded = nullptr;
     try {
       if (!can_render_raw) {
@@ -662,7 +671,7 @@ int run_capture(CliOptions& options) {
     }
     ++stats.rendered;
     if (video_output) {
-      if (mjpeg_output_passthrough) {
+      if (raw_output_passthrough) {
         video_output->write_frame(*frame);
       } else {
         video_output->write_frame(*decoded);

@@ -23,14 +23,7 @@ struct GtkUiState {
   std::vector<VideoDeviceInfo> video_devices;
   std::vector<AudioDeviceInfo> audio_inputs;
   std::vector<AudioDeviceInfo> audio_outputs;
-  struct ModeCandidate {
-    Size size;
-    uint32_t fps = 0;
-    PixelFormat format = PixelFormat::Unknown;
-    int score = 0;
-    std::string reason;
-  };
-  std::vector<ModeCandidate> modes;
+  std::vector<VideoModeCandidate> modes;
   GtkWidget* video = nullptr;
   GtkWidget* mode = nullptr;
   GtkWidget* latency = nullptr;
@@ -124,62 +117,12 @@ std::vector<VideoDeviceInfo> discover_video_devices(const std::string& fallback)
   return devices;
 }
 
-std::vector<GtkUiState::ModeCandidate> collect_modes(const VideoDeviceInfo& device) {
-  std::vector<GtkUiState::ModeCandidate> modes;
-  for (const auto& format : device.formats) {
-    const PixelFormat pixel_format = pixel_format_from_v4l2(format.fourcc);
-    if (pixel_format == PixelFormat::Unknown) {
-      continue;
-    }
-    for (const auto& size : format.sizes) {
-      if (size.intervals.empty()) {
-        modes.push_back({size.size, 60, pixel_format, 0, {}});
-        continue;
-      }
-      for (const auto& interval : size.intervals) {
-        if (interval.numerator == 0) {
-          continue;
-        }
-        modes.push_back({size.size, interval.denominator / interval.numerator, pixel_format, 0, {}});
-      }
-    }
-  }
-  if (modes.empty()) {
-    modes.push_back({Size{1280, 720}, 60, PixelFormat::Auto, 0, "manual fallback"});
-  }
-
-  for (auto& mode : modes) {
-    const bool mode_1080p = mode.size.width == 1920 && mode.size.height == 1080;
-    const bool mode_720p = mode.size.width == 1280 && mode.size.height == 720;
-    const bool mode_60 = mode.fps >= 60;
-    const int format_score = mode.format == PixelFormat::Yuyv    ? 30
-                             : mode.format == PixelFormat::Nv12  ? 25
-                             : mode.format == PixelFormat::Mjpeg ? 20
-                                                                 : 0;
-    mode.score = (mode_1080p ? 10000 : 0) + (mode_720p ? 4000 : 0) + (mode_60 ? 3000 : 0) +
-                 static_cast<int>(mode.size.width * mode.size.height / 1000) + static_cast<int>(mode.fps) * 10 +
-                 format_score;
-    mode.reason = mode.format == PixelFormat::H264    ? "USB-friendly; encoder latency varies"
-                  : mode.format == PixelFormat::Mjpeg ? "USB-friendly 1080p60"
-                                                      : "raw low decode latency";
-  }
-
-  std::ranges::sort(modes, [](const auto& a, const auto& b) { return a.score > b.score; });
-  modes.erase(std::unique(modes.begin(), modes.end(),
-                          [](const auto& a, const auto& b) {
-                            return a.size.width == b.size.width && a.size.height == b.size.height && a.fps == b.fps &&
-                                   a.format == b.format;
-                          }),
-              modes.end());
-  return modes;
-}
-
-std::string mode_label(const GtkUiState::ModeCandidate& mode) {
+std::string mode_label(const VideoModeCandidate& mode) {
   return std::to_string(mode.size.width) + "x" + std::to_string(mode.size.height) + "  " + std::to_string(mode.fps) +
          "fps  " + to_string(mode.format) + "  " + mode.reason;
 }
 
-std::vector<std::string> mode_labels(const std::vector<GtkUiState::ModeCandidate>& modes) {
+std::vector<std::string> mode_labels(const std::vector<VideoModeCandidate>& modes) {
   std::vector<std::string> labels;
   labels.reserve(modes.size());
   for (const auto& mode : modes) {
@@ -188,26 +131,11 @@ std::vector<std::string> mode_labels(const std::vector<GtkUiState::ModeCandidate
   return labels;
 }
 
-std::vector<AudioDeviceInfo> filter_audio(const std::vector<AudioDeviceInfo>& devices, const std::string& media_class) {
-  std::vector<AudioDeviceInfo> out;
-  for (const auto& device : devices) {
-    if (device.media_class == media_class) {
-      out.push_back(device);
-    }
-  }
-  return out;
-}
-
-std::string audio_label(const AudioDeviceInfo& device) {
-  return std::to_string(device.id) + "  " + audio_device_display_name(device) + "  [" + audio_device_detail(device) +
-         "]";
-}
-
 std::vector<std::string> audio_labels(const std::vector<AudioDeviceInfo>& devices) {
   std::vector<std::string> labels;
   labels.reserve(devices.size());
   for (const auto& device : devices) {
-    labels.push_back(audio_label(device));
+    labels.push_back(audio_device_label(device));
   }
   if (labels.empty()) {
     labels.push_back("No PipeWire node found");
@@ -215,7 +143,7 @@ std::vector<std::string> audio_labels(const std::vector<AudioDeviceInfo>& device
   return labels;
 }
 
-guint preferred_mode(const std::vector<GtkUiState::ModeCandidate>& modes, const CliOptions& options) {
+guint preferred_mode(const std::vector<VideoModeCandidate>& modes, const CliOptions& options) {
   return preferred_index(modes, [&](const auto& mode) {
     return mode.size.width == options.size.width && mode.size.height == options.size.height &&
            mode.fps == options.fps && mode.format == options.format;
@@ -254,15 +182,15 @@ void refresh_discovery(GtkUiState* state) {
     return device.path == state->options.video_device;
   });
   replace_dropdown_values(state->video, video_labels, video);
-  state->modes = collect_modes(state->video_devices[video]);
+  state->modes = rank_video_modes(state->video_devices[video], true);
   replace_dropdown_values(state->mode, mode_labels(state->modes), preferred_mode(state->modes, state->options));
 
   state->audio_inputs.clear();
   state->audio_outputs.clear();
   try {
     const auto audio_devices = list_audio_devices();
-    state->audio_inputs = filter_audio(audio_devices, "Audio/Source");
-    state->audio_outputs = filter_audio(audio_devices, "Audio/Sink");
+    state->audio_inputs = filter_audio_devices(audio_devices, "Audio/Source");
+    state->audio_outputs = filter_audio_devices(audio_devices, "Audio/Sink");
   } catch (const AppError&) {
   }
   replace_dropdown_values(state->audio_input, audio_labels(state->audio_inputs),
@@ -285,7 +213,7 @@ void video_changed(GtkDropDown*, GParamSpec*, gpointer user_data) {
   if (index >= state->video_devices.size()) {
     return;
   }
-  state->modes = collect_modes(state->video_devices[index]);
+  state->modes = rank_video_modes(state->video_devices[index], true);
   replace_dropdown_values(state->mode, mode_labels(state->modes), preferred_mode(state->modes, state->options));
 }
 

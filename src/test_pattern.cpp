@@ -9,7 +9,7 @@ TestPattern::TestPattern(Size size) : size_(size) {
   frame_.pixels.resize(static_cast<size_t>(size_.width) * size_.height * 4);
 }
 
-RgbaFrame TestPattern::next() {
+const RgbaFrame& TestPattern::next() {
   ++sequence_;
   frame_.sequence = sequence_;
   auto* out = reinterpret_cast<uint8_t*>(frame_.pixels.data());

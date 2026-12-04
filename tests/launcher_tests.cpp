@@ -41,7 +41,7 @@ void test_saved_selections() {
     format.sizes.push_back({{width, 240}, {{1, 60}}});
   }
   device.formats.push_back(format);
-  const auto modes = cv::collect_modes(device);
+  const auto modes = cv::rank_video_modes(device, true);
   cv::CliOptions options;
   options.size = {320, 240};
   options.format = cv::PixelFormat::Yuyv;

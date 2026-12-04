@@ -234,9 +234,15 @@ void load_config(CliOptions& options) {
     } else if (key == "audio_virtual_source") {
       options.audio_virtual_source = unquote(value);
     } else if (key == "width") {
-      options.size.width = parse_u32_or(value, options.size.width);
+      const uint32_t parsed = parse_u32_or(value, options.size.width);
+      if (parsed > 0) {
+        options.size.width = parsed;
+      }
     } else if (key == "height") {
-      options.size.height = parse_u32_or(value, options.size.height);
+      const uint32_t parsed = parse_u32_or(value, options.size.height);
+      if (parsed > 0) {
+        options.size.height = parsed;
+      }
     } else if (key == "fps") {
       options.fps = parse_u32_or(value, options.fps);
     } else if (key == "format") {

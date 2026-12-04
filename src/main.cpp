@@ -19,7 +19,7 @@ int main(int argc, char** argv) {
     cv::load_config(merged);
     merged = cv::parse_cli(argc, argv, merged);
     cv::log::init(merged.log_file, merged.verbose);
-    cv::log::info("capture-view start version=0.2.1");
+    cv::log::info("capture-view start version=0.2.2");
     const int result = cv::run_app(merged);
     if (!merged.no_config && !merged.gtk_ui &&
         (merged.save_config ||

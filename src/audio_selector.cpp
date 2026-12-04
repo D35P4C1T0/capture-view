@@ -14,23 +14,6 @@ namespace cv {
 
 namespace {
 
-std::vector<AudioDeviceInfo> filter_by_class(const std::vector<AudioDeviceInfo>& devices,
-                                             const std::string& media_class) {
-  std::vector<AudioDeviceInfo> filtered;
-  for (const auto& device : devices) {
-    if (device.media_class == media_class) {
-      filtered.push_back(device);
-    }
-  }
-  return filtered;
-}
-
-std::string label_for(const AudioDeviceInfo& device) {
-  std::string label = std::to_string(device.id) + "  " + audio_device_display_name(device);
-  label += "  [" + audio_device_detail(device) + "]";
-  return label;
-}
-
 std::string choose_device(const std::vector<AudioDeviceInfo>& devices, const std::string& title) {
   if (devices.empty()) {
     throw AppError("no PipeWire " + title + " nodes found");
@@ -42,7 +25,7 @@ std::string choose_device(const std::vector<AudioDeviceInfo>& devices, const std
 
   std::cout << "\n" << title << "\n";
   for (size_t i = 0; i < devices.size(); ++i) {
-    std::cout << "  " << (i + 1) << ". " << label_for(devices[i]) << "\n";
+    std::cout << "  " << (i + 1) << ". " << audio_device_label(devices[i]) << "\n";
   }
   std::cout << "Select " << title << " [1-" << devices.size() << ", Enter=1]: " << std::flush;
 
@@ -84,8 +67,8 @@ bool select_audio_devices_if_needed(CliOptions& options) {
     log::warning("audio unavailable: ", error.what(), "; continuing video-only");
     return false;
   }
-  const auto sources = filter_by_class(devices, "Audio/Source");
-  const auto sinks = filter_by_class(devices, "Audio/Sink");
+  const auto sources = filter_audio_devices(devices, "Audio/Source");
+  const auto sinks = filter_audio_devices(devices, "Audio/Sink");
   if ((!options.audio_test_tone && options.audio_input.empty() && sources.empty()) ||
       (options.audio_output.empty() && sinks.empty())) {
     log::warning("audio unavailable: no required PipeWire source/sink nodes; continuing video-only");

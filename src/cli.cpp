@@ -62,7 +62,11 @@ Size parse_size(std::string_view value) {
   if (x == std::string_view::npos) {
     throw AppError("size must be WIDTHxHEIGHT");
   }
-  return {parse_u32(value.substr(0, x), "width"), parse_u32(value.substr(x + 1), "height")};
+  const Size size{parse_u32(value.substr(0, x), "width"), parse_u32(value.substr(x + 1), "height")};
+  if (size.width == 0 || size.height == 0) {
+    throw AppError("size width and height must be greater than zero");
+  }
+  return size;
 }
 
 std::string require_value(int& index, int argc, char** argv, const char* option) {
@@ -275,7 +279,7 @@ CliOptions parse_cli(int argc, char** argv, CliOptions options) {
       print_usage(argv[0]);
       std::exit(0);
     } else if (arg == "--version") {
-      std::cout << "capture-view 0.2.1\n";
+      std::cout << "capture-view 0.2.2\n";
       std::exit(0);
     } else {
       throw AppError("unknown option: " + arg);

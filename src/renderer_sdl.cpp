@@ -13,9 +13,7 @@
 #include <optional>
 #include <sstream>
 #include <utility>
-#ifndef _WIN32
 #include <unistd.h>
-#endif
 
 #include "log.hpp"
 
@@ -150,14 +148,6 @@ void draw_legacy_text(SDL_Renderer* renderer, float x, float y, const std::strin
 }
 
 std::filesystem::path executable_dir() {
-#ifdef _WIN32
-  const char* base_path = SDL_GetBasePath();
-  if (base_path == nullptr) {
-    return {};
-  }
-  std::filesystem::path path(base_path);
-  return path;
-#else
   std::array<char, 4096> path{};
   const ssize_t length = ::readlink("/proc/self/exe", path.data(), path.size() - 1);
   if (length <= 0) {
@@ -165,7 +155,6 @@ std::filesystem::path executable_dir() {
   }
   path[static_cast<size_t>(length)] = '\0';
   return std::filesystem::path(path.data()).parent_path();
-#endif
 }
 
 std::optional<std::ifstream> open_kirsch_font() {
@@ -315,7 +304,6 @@ const std::vector<std::string>& help_lines() {
   return lines;
 }
 
-#ifndef _WIN32
 const char* gl_error_log(GLuint object, bool program) {
   static std::array<char, 2048> log{};
   GLsizei length = 0;
@@ -373,6 +361,36 @@ GLuint make_program(const char* fragment_source) {
   return program;
 }
 
+void append_quad(std::vector<float>& out, SDL_FRect rect, int width, int height, bool flip_v = false) {
+  const float left = rect.x / static_cast<float>(width) * 2.0F - 1.0F;
+  const float right = (rect.x + rect.w) / static_cast<float>(width) * 2.0F - 1.0F;
+  const float top = 1.0F - rect.y / static_cast<float>(height) * 2.0F;
+  const float bottom = 1.0F - (rect.y + rect.h) / static_cast<float>(height) * 2.0F;
+  const float top_uv = flip_v ? 1.0F : 0.0F;
+  const float bottom_uv = flip_v ? 0.0F : 1.0F;
+  const std::array<float, 24> vertices{
+      left, bottom, 0.0F, bottom_uv, right, bottom, 1.0F, bottom_uv, right, top, 1.0F, top_uv,
+      left, bottom, 0.0F, bottom_uv, right, top,    1.0F, top_uv,    left,  top, 0.0F, top_uv,
+  };
+  out.insert(out.end(), vertices.begin(), vertices.end());
+}
+
+void draw_vertex_batch(GLuint vbo, const std::vector<float>& vertices) {
+  if (vertices.empty()) {
+    return;
+  }
+  glBindBuffer(GL_ARRAY_BUFFER, vbo);
+  glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(float)), vertices.data(),
+               GL_STREAM_DRAW);
+  glEnableVertexAttribArray(0);
+  glEnableVertexAttribArray(1);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), nullptr);
+  glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<const void*>(2 * sizeof(float)));
+  glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size() / 4));
+  glDisableVertexAttribArray(0);
+  glDisableVertexAttribArray(1);
+}
+
 void upload_quad(GLuint vbo, SDL_FRect rect, int width, int height, bool flip_v = false) {
   const float left = rect.x / static_cast<float>(width) * 2.0F - 1.0F;
   const float right = (rect.x + rect.w) / static_cast<float>(width) * 2.0F - 1.0F;
@@ -398,8 +416,6 @@ void draw_bound_quad() {
   glDisableVertexAttribArray(0);
   glDisableVertexAttribArray(1);
 }
-
-#endif
 
 void draw_text(SDL_Renderer* renderer, float x, float y, const std::string& text, float scale = 1.0F) {
   const BitmapFont& font = kirsch_font();
@@ -460,40 +476,41 @@ SdlRenderer::SdlRenderer(std::string title, Size size, bool fullscreen, bool bor
     if (renderer_ == nullptr) {
       throw AppError(std::string("SDL_CreateRenderer failed: ") + SDL_GetError());
     }
+    SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
     set_vsync(vsync_);
     ensure_texture(size, SDL_PIXELFORMAT_RGBA32);
   }
 }
 
 SdlRenderer::~SdlRenderer() {
-  if (gl_vbo_ != 0) {
-    glDeleteBuffers(1, &gl_vbo_);
-  }
-  if (gl_source_texture_ != 0) {
-    glDeleteTextures(1, &gl_source_texture_);
-  }
-  if (gl_yuyv_texture_ != 0) {
-    glDeleteTextures(1, &gl_yuyv_texture_);
-  }
-  if (gl_nv12_y_texture_ != 0) {
-    glDeleteTextures(1, &gl_nv12_y_texture_);
-  }
-  if (gl_nv12_uv_texture_ != 0) {
-    glDeleteTextures(1, &gl_nv12_uv_texture_);
-  }
-  if (gl_video_program_ != 0) {
-    glDeleteProgram(gl_video_program_);
-  }
-  if (gl_yuyv_program_ != 0) {
-    glDeleteProgram(gl_yuyv_program_);
-  }
-  if (gl_nv12_program_ != 0) {
-    glDeleteProgram(gl_nv12_program_);
-  }
-  if (gl_color_program_ != 0) {
-    glDeleteProgram(gl_color_program_);
-  }
   if (gl_context_ != nullptr) {
+    if (gl_vbo_ != 0) {
+      glDeleteBuffers(1, &gl_vbo_);
+    }
+    if (gl_source_texture_ != 0) {
+      glDeleteTextures(1, &gl_source_texture_);
+    }
+    if (gl_yuyv_texture_ != 0) {
+      glDeleteTextures(1, &gl_yuyv_texture_);
+    }
+    if (gl_nv12_y_texture_ != 0) {
+      glDeleteTextures(1, &gl_nv12_y_texture_);
+    }
+    if (gl_nv12_uv_texture_ != 0) {
+      glDeleteTextures(1, &gl_nv12_uv_texture_);
+    }
+    if (gl_video_program_ != 0) {
+      glDeleteProgram(gl_video_program_);
+    }
+    if (gl_yuyv_program_ != 0) {
+      glDeleteProgram(gl_yuyv_program_);
+    }
+    if (gl_nv12_program_ != 0) {
+      glDeleteProgram(gl_nv12_program_);
+    }
+    if (gl_color_program_ != 0) {
+      glDeleteProgram(gl_color_program_);
+    }
     SDL_GL_DestroyContext(gl_context_);
   }
   if (texture_ != nullptr) {
@@ -508,7 +525,6 @@ SdlRenderer::~SdlRenderer() {
   SDL_Quit();
 }
 
-#ifndef _WIN32
 bool SdlRenderer::enable_gl_backend() {
   if (gl_ready_) {
     return true;
@@ -590,22 +606,39 @@ bool SdlRenderer::enable_gl_backend() {
   } catch (const AppError& error) {
     log::warning("OpenGL renderer unavailable: ", error.what());
     if (gl_context_ != nullptr) {
+      if (gl_vbo_ != 0) {
+        glDeleteBuffers(1, &gl_vbo_);
+        gl_vbo_ = 0;
+      }
+      if (gl_video_program_ != 0) {
+        glDeleteProgram(gl_video_program_);
+        gl_video_program_ = 0;
+      }
+      if (gl_yuyv_program_ != 0) {
+        glDeleteProgram(gl_yuyv_program_);
+        gl_yuyv_program_ = 0;
+      }
+      if (gl_nv12_program_ != 0) {
+        glDeleteProgram(gl_nv12_program_);
+        gl_nv12_program_ = 0;
+      }
+      if (gl_color_program_ != 0) {
+        glDeleteProgram(gl_color_program_);
+        gl_color_program_ = 0;
+      }
       SDL_GL_DestroyContext(gl_context_);
       gl_context_ = nullptr;
     }
     if (renderer_ == nullptr) {
       renderer_ = SDL_CreateRenderer(window_, nullptr);
       if (renderer_ != nullptr) {
+        SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
         set_vsync(vsync_);
       }
     }
     return false;
   }
 }
-
-#else
-bool SdlRenderer::enable_gl_backend() { return false; }
-#endif
 
 bool SdlRenderer::handle_events(bool& restart_requested, bool& audio_restart_requested, bool& mute_requested,
                                 float& volume_delta) {
@@ -702,7 +735,6 @@ void SdlRenderer::render(const RgbaFrame& frame, const std::string& stats_text) 
 
 void SdlRenderer::render(FrameView frame, const std::string& stats_text) {
   const size_t stride = raw_frame_stride(frame);
-#ifndef _WIN32
   if (gl_ready_) {
     update_stats_title(stats_text);
     int window_w = 0;
@@ -817,7 +849,6 @@ void SdlRenderer::render(FrameView frame, const std::string& stats_text) {
     stats_.present_ms = elapsed_ms(present_start, present_end);
     return;
   }
-#endif
 
   const SDL_PixelFormat format = frame.format == PixelFormat::Yuyv   ? SDL_PIXELFORMAT_YUY2
                                  : frame.format == PixelFormat::Nv12 ? SDL_PIXELFORMAT_NV12
@@ -878,7 +909,6 @@ void SdlRenderer::ensure_texture(Size size, SDL_PixelFormat format) {
   }
 }
 
-#ifndef _WIN32
 void SdlRenderer::ensure_gl_texture(Size size) {
   if (gl_source_texture_ != 0 && texture_size_.width == size.width && texture_size_.height == size.height) {
     return;
@@ -983,49 +1013,68 @@ void SdlRenderer::draw_gl_overlays(const std::string& stats_text, int window_w, 
     return;
   }
 
-  const auto draw_text_gl = [&](float x, float y, const std::string& text) {
+  gl_overlay_vertices_.clear();
+  const auto append_text_gl = [&](float x, float y, const std::string& text) {
     const BitmapFont& font = kirsch_font();
+    if (!font.loaded) {
+      constexpr float scale = 2.0F;
+      constexpr float advance = 8.0F;
+      for (char c : text) {
+        const Glyph glyph = glyph_for(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        for (int row = 0; row < 7; ++row) {
+          for (int col = 0; col < 3; ++col) {
+            if (glyph[static_cast<size_t>(row)][col] != '1') {
+              continue;
+            }
+            append_quad(gl_overlay_vertices_,
+                        SDL_FRect{x + static_cast<float>(col) * scale, y + static_cast<float>(row) * scale, scale, scale},
+                        window_w, window_h);
+          }
+        }
+        x += advance;
+      }
+      return;
+    }
+
     for (char ch : text) {
       const unsigned char raw = static_cast<unsigned char>(ch);
-      const BitmapGlyph& glyph =
-          font.loaded && raw >= 32 && raw <= 126 ? font.glyphs[static_cast<size_t>(raw - 32)] : BitmapGlyph{};
+      const BitmapGlyph& glyph = raw >= 32 && raw <= 126 ? font.glyphs[static_cast<size_t>(raw - 32)]
+                                                         : font.glyphs[static_cast<size_t>('?' - 32)];
       for (size_t row = 0; row < glyph.rows.size(); ++row) {
         for (int col = 0; col < 8; ++col) {
           if ((glyph.rows[row] & static_cast<uint8_t>(1U << (7 - col))) == 0U) {
             continue;
           }
-          upload_quad(gl_vbo_, SDL_FRect{x + static_cast<float>(col), y + static_cast<float>(row), 1.0F, 1.0F},
+          append_quad(gl_overlay_vertices_, SDL_FRect{x + static_cast<float>(col), y + static_cast<float>(row), 1.0F, 1.0F},
                       window_w, window_h);
-          draw_bound_quad();
         }
       }
-      x += static_cast<float>((font.loaded ? glyph.advance : 6) + 1);
+      x += static_cast<float>(glyph.advance + 1);
     }
   };
 
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
   glUseProgram(gl_color_program_);
+  const GLint color_loc = glGetUniformLocation(gl_color_program_, "uColor");
 
   if (show_stats_) {
-    glUniform4f(glGetUniformLocation(gl_color_program_, "uColor"), 0.0F, 0.0F, 0.0F, 0.70F);
+    glUniform4f(color_loc, 0.0F, 0.0F, 0.0F, 0.70F);
     upload_quad(gl_vbo_, SDL_FRect{8.0F, 8.0F, 760.0F, 24.0F}, window_w, window_h);
     draw_bound_quad();
-    glUniform4f(glGetUniformLocation(gl_color_program_, "uColor"), 0.96F, 0.96F, 0.96F, 1.0F);
-    draw_text_gl(14.0F, 12.0F, stats_text);
+    append_text_gl(14.0F, 12.0F, stats_text);
   }
 
   if (show_gui_ && !gui_lines_.empty()) {
     const float width = 560.0F;
     const float height = 32.0F + static_cast<float>(gui_lines_.size()) * 18.0F;
-    glUniform4f(glGetUniformLocation(gl_color_program_, "uColor"), 0.05F, 0.07F, 0.11F, 0.86F);
+    glUniform4f(color_loc, 0.05F, 0.07F, 0.11F, 0.86F);
     upload_quad(gl_vbo_, SDL_FRect{14.0F, 44.0F, width, height}, window_w, window_h);
     draw_bound_quad();
-    glUniform4f(glGetUniformLocation(gl_color_program_, "uColor"), 0.96F, 0.96F, 0.96F, 1.0F);
-    draw_text_gl(24.0F, 54.0F, "gui overlay");
+    append_text_gl(24.0F, 54.0F, "gui overlay");
     float y = 76.0F;
     for (const auto& line : gui_lines_) {
-      draw_text_gl(24.0F, y, line);
+      append_text_gl(24.0F, y, line);
       y += 18.0F;
     }
   }
@@ -1036,15 +1085,19 @@ void SdlRenderer::draw_gl_overlays(const std::string& stats_text, int window_w, 
     const float height = 32.0F + static_cast<float>(lines.size()) * 18.0F;
     const float x = std::max(14.0F, static_cast<float>(window_w) - width - 14.0F);
     const float panel_y = std::max(44.0F, static_cast<float>(window_h) - height - 14.0F);
-    glUniform4f(glGetUniformLocation(gl_color_program_, "uColor"), 0.03F, 0.04F, 0.06F, 0.92F);
+    glUniform4f(color_loc, 0.03F, 0.04F, 0.06F, 0.92F);
     upload_quad(gl_vbo_, SDL_FRect{x, panel_y, width, height}, window_w, window_h);
     draw_bound_quad();
-    glUniform4f(glGetUniformLocation(gl_color_program_, "uColor"), 0.96F, 0.96F, 0.96F, 1.0F);
     float y = panel_y + 10.0F;
     for (const auto& line : lines) {
-      draw_text_gl(x + 10.0F, y, line);
+      append_text_gl(x + 10.0F, y, line);
       y += 18.0F;
     }
+  }
+
+  if (!gl_overlay_vertices_.empty()) {
+    glUniform4f(color_loc, 0.96F, 0.96F, 0.96F, 1.0F);
+    draw_vertex_batch(gl_vbo_, gl_overlay_vertices_);
   }
 
   glDisable(GL_BLEND);
@@ -1059,12 +1112,6 @@ void SdlRenderer::toggle_borderless() {
   borderless_ = !borderless_;
   SDL_SetWindowBordered(window_, !borderless_);
 }
-
-#else
-void SdlRenderer::ensure_gl_texture(Size) {}
-void SdlRenderer::render_gl_texture(Size, const std::string&) {}
-void SdlRenderer::draw_gl_overlays(const std::string&, int, int) {}
-#endif
 
 void SdlRenderer::show_cursor() {
   if (cursor_visible_) {

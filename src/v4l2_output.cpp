@@ -3,6 +3,7 @@
 #include "log.hpp"
 
 #include <cerrno>
+#include <cstring>
 #include <fcntl.h>
 #include <linux/videodev2.h>
 #include <span>
@@ -46,6 +47,16 @@ V4l2Output::~V4l2Output() {
   close_device();
 }
 
+void V4l2Output::send_bytes(std::span<const std::byte> bytes) {
+  ++stats_.frames;
+  if (!write_all(fd_.get(), bytes)) {
+    ++stats_.dropped_writes;
+    if (stats_.dropped_writes <= 3 || stats_.dropped_writes % 60 == 0) {
+      log::warning("v4l2 output busy; dropped frame total_dropped=", stats_.dropped_writes);
+    }
+  }
+}
+
 void V4l2Output::write_frame(const RgbaFrame& frame) {
   if (frame.size.width != config_.size.width || frame.size.height != config_.size.height) {
     throw AppError("v4l2 output frame size changed");
@@ -53,22 +64,22 @@ void V4l2Output::write_frame(const RgbaFrame& frame) {
   if (config_.format == "mjpeg") {
     throw AppError("MJPEG v4l2 output requires MJPEG capture input");
   }
+  if (config_.format == "rgba") {
+    const size_t expected_rgba = static_cast<size_t>(frame.size.width) * frame.size.height * 4U;
+    if (frame.pixels.size() < expected_rgba) {
+      throw AppError("short RGBA frame");
+    }
+    send_bytes(std::span<const std::byte>(frame.pixels.data(), expected_rgba));
+    return;
+  }
   if (config_.format == "yuyv") {
     convert_rgba_to_yuyv(frame, buffer_);
   } else if (config_.format == "nv12") {
     convert_rgba_to_nv12(frame, buffer_);
-  } else if (config_.format == "rgba") {
-    buffer_ = frame.pixels;
   } else {
     throw AppError("unsupported v4l2 output format: " + config_.format);
   }
-  ++stats_.frames;
-  if (!write_all(fd_.get(), buffer_)) {
-    ++stats_.dropped_writes;
-    if (stats_.dropped_writes <= 3 || stats_.dropped_writes % 60 == 0) {
-      log::warning("v4l2 output busy; dropped frame total_dropped=", stats_.dropped_writes);
-    }
-  }
+  send_bytes(buffer_);
 }
 
 void V4l2Output::write_frame(FrameView frame) {
@@ -79,23 +90,26 @@ void V4l2Output::write_frame(FrameView frame) {
     if (frame.format != PixelFormat::Mjpeg) {
       throw AppError("MJPEG v4l2 output requires MJPEG capture input");
     }
-    ++stats_.frames;
-    if (!write_all(fd_.get(), frame.bytes)) {
-      ++stats_.dropped_writes;
-      if (stats_.dropped_writes <= 3 || stats_.dropped_writes % 60 == 0) {
-        log::warning("v4l2 output busy; dropped frame total_dropped=", stats_.dropped_writes);
-      }
-    }
+    send_bytes(frame.bytes);
     return;
   }
-  if (frame.format == PixelFormat::Yuyv) {
-    convert_yuyv_to_rgba(frame, rgba_);
-  } else if (frame.format == PixelFormat::Nv12) {
-    convert_nv12_to_rgba(frame, rgba_);
-  } else {
-    throw AppError("raw v4l2 output requires decoded frame");
+  const bool matching_yuyv = config_.format == "yuyv" && frame.format == PixelFormat::Yuyv;
+  const bool matching_nv12 = config_.format == "nv12" && frame.format == PixelFormat::Nv12;
+  if (!matching_yuyv && !matching_nv12) {
+    throw AppError("raw v4l2 output requires matching capture format or decoded frame");
   }
-  write_frame(rgba_);
+  const size_t stride = raw_frame_stride(frame);
+  const size_t row_bytes = static_cast<size_t>(frame.size.width) * (matching_yuyv ? 2U : 1U);
+  const size_t rows = static_cast<size_t>(frame.size.height) + (matching_yuyv ? 0U : frame.size.height / 2U);
+  if (stride == row_bytes) {
+    send_bytes(frame.bytes.first(row_bytes * rows));
+    return;
+  }
+  buffer_.resize(row_bytes * rows);
+  for (size_t row = 0; row < rows; ++row) {
+    std::memcpy(buffer_.data() + row * row_bytes, frame.bytes.data() + row * stride, row_bytes);
+  }
+  send_bytes(buffer_);
 }
 
 void V4l2Output::open_device() {
@@ -126,7 +140,7 @@ void V4l2Output::configure_format() {
     bytes_per_pixel = 1;
     sizeimage = config_.size.width * config_.size.height * 3 / 2;
   } else if (config_.format == "rgba") {
-    fourcc = V4L2_PIX_FMT_RGB32;
+    fourcc = V4L2_PIX_FMT_RGBA32;
     bytes_per_pixel = 4;
     sizeimage = config_.size.width * config_.size.height * 4;
   } else if (config_.format == "mjpeg") {

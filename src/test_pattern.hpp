@@ -7,7 +7,7 @@ namespace cv {
 class TestPattern {
 public:
   explicit TestPattern(Size size);
-  RgbaFrame next();
+  const RgbaFrame& next();
 
 private:
   Size size_;

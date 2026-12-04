@@ -235,31 +235,22 @@ void convert_rgba_to_nv12(const RgbaFrame& src, std::vector<std::byte>& dst) {
     v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
   };
 
-  for (uint32_t y = 0; y < src.size.height; ++y) {
-    for (uint32_t x = 0; x < src.size.width; ++x) {
-      int yy = 0;
-      int u = 0;
-      int v = 0;
-      yuv_for(x, y, yy, u, v);
-      y_plane[static_cast<size_t>(y) * src.size.width + x] = clamp_u8(yy);
-    }
-  }
-
   for (uint32_t y = 0; y < src.size.height; y += 2) {
+    const size_t row0 = static_cast<size_t>(y) * src.size.width;
+    const size_t row1 = static_cast<size_t>(y + 1) * src.size.width;
     for (uint32_t x = 0; x < src.size.width; x += 2) {
-      int yy = 0;
-      int u0 = 0;
-      int v0 = 0;
-      int u1 = 0;
-      int v1 = 0;
-      int u2 = 0;
-      int v2 = 0;
-      int u3 = 0;
-      int v3 = 0;
-      yuv_for(x, y, yy, u0, v0);
-      yuv_for(x + 1, y, yy, u1, v1);
-      yuv_for(x, y + 1, yy, u2, v2);
-      yuv_for(x + 1, y + 1, yy, u3, v3);
+      int y0 = 0, u0 = 0, v0 = 0;
+      int y1 = 0, u1 = 0, v1 = 0;
+      int y2 = 0, u2 = 0, v2 = 0;
+      int y3 = 0, u3 = 0, v3 = 0;
+      yuv_for(x, y, y0, u0, v0);
+      yuv_for(x + 1, y, y1, u1, v1);
+      yuv_for(x, y + 1, y2, u2, v2);
+      yuv_for(x + 1, y + 1, y3, u3, v3);
+      y_plane[row0 + x] = clamp_u8(y0);
+      y_plane[row0 + x + 1] = clamp_u8(y1);
+      y_plane[row1 + x] = clamp_u8(y2);
+      y_plane[row1 + x + 1] = clamp_u8(y3);
       const size_t uv = static_cast<size_t>(y / 2) * src.size.width + x;
       uv_plane[uv + 0] = clamp_u8((u0 + u1 + u2 + u3) / 4);
       uv_plane[uv + 1] = clamp_u8((v0 + v1 + v2 + v3) / 4);

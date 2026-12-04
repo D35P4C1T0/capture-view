@@ -1,5 +1,5 @@
 pkgname=capture-view
-pkgver=0.2.1
+pkgver=0.2.2
 pkgrel=1
 pkgdesc='Low-latency HDMI USB capture-card viewer'
 arch=('x86_64')

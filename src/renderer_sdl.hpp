@@ -79,6 +79,7 @@ private:
   Clock::time_point last_title_update_ = {};
   RenderStats stats_{};
   std::vector<std::string> gui_lines_;
+  std::vector<float> gl_overlay_vertices_;
   RgbaFrame gl_rgba_;
 };
 

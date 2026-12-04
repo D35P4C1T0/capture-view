@@ -37,11 +37,11 @@ private:
   void open_device();
   void configure_format();
   void close_device();
+  void send_bytes(std::span<const std::byte> bytes);
 
   V4l2OutputConfig config_;
   UniqueFd fd_;
   std::vector<std::byte> buffer_;
-  RgbaFrame rgba_;
   V4l2OutputStats stats_;
 };
 

@@ -15,14 +15,6 @@ namespace cv {
 
 namespace {
 
-struct ModeCandidate {
-  Size size;
-  uint32_t fps = 0;
-  PixelFormat format = PixelFormat::Unknown;
-  int score = 0;
-  std::string reason;
-};
-
 bool terminal_input() { return ::isatty(STDIN_FILENO); }
 
 std::string prompt_line(const std::string& prompt) {
@@ -59,86 +51,19 @@ bool prompt_yes_no(const std::string& prompt, bool default_value) {
   return line == "y" || line == "Y" || line == "yes" || line == "YES";
 }
 
-std::vector<AudioDeviceInfo> filter_audio(const std::vector<AudioDeviceInfo>& devices, const std::string& media_class) {
-  std::vector<AudioDeviceInfo> out;
-  for (const auto& device : devices) {
-    if (device.media_class == media_class) {
-      out.push_back(device);
-    }
-  }
-  return out;
-}
-
-std::string audio_label(const AudioDeviceInfo& device) {
-  std::string label = std::to_string(device.id) + "  " + audio_device_display_name(device);
-  label += "  [" + audio_device_detail(device) + "]";
-  return label;
-}
-
 std::string choose_audio(const std::vector<AudioDeviceInfo>& devices, const std::string& title) {
   if (devices.empty()) {
     throw AppError("no PipeWire " + title + " nodes found");
   }
   std::cout << "\n" << title << "\n";
   for (size_t i = 0; i < devices.size(); ++i) {
-    std::cout << "  " << (i + 1) << ". " << audio_label(devices[i]);
+    std::cout << "  " << (i + 1) << ". " << audio_device_label(devices[i]);
     if (i == 0) {
       std::cout << "  [suggested]";
     }
     std::cout << "\n";
   }
   return devices[prompt_index(devices.size(), 0)].name;
-}
-
-std::vector<ModeCandidate> collect_modes(const VideoDeviceInfo& device) {
-  std::vector<ModeCandidate> modes;
-  for (const auto& format : device.formats) {
-    const PixelFormat pixel_format = pixel_format_from_v4l2(format.fourcc);
-    if (pixel_format == PixelFormat::Unknown) {
-      continue;
-    }
-    for (const auto& size : format.sizes) {
-      if (size.intervals.empty()) {
-        modes.push_back({size.size, 60, pixel_format, 0, {}});
-        continue;
-      }
-      for (const auto& interval : size.intervals) {
-        if (interval.numerator == 0) {
-          continue;
-        }
-        modes.push_back({size.size, interval.denominator / interval.numerator, pixel_format, 0, {}});
-      }
-    }
-  }
-
-  for (auto& mode : modes) {
-    const bool mode_1080p = mode.size.width == 1920 && mode.size.height == 1080;
-    const bool mode_720p = mode.size.width == 1280 && mode.size.height == 720;
-    const bool mode_60 = mode.fps >= 60;
-    const int format_score = mode.format == PixelFormat::Yuyv    ? 30
-                             : mode.format == PixelFormat::Nv12  ? 25
-                             : mode.format == PixelFormat::Mjpeg ? 20
-                                                                 : 0;
-    mode.score = (mode_1080p ? 10000 : 0) + (mode_720p ? 4000 : 0) + (mode_60 ? 3000 : 0) +
-                 static_cast<int>(mode.size.width * mode.size.height / 1000) + static_cast<int>(mode.fps) * 10 +
-                 format_score;
-    if (mode.format == PixelFormat::H264) {
-      mode.reason = "USB-friendly; hardware encoder latency varies";
-    } else if (mode.format == PixelFormat::Mjpeg) {
-      mode.reason = "best practical USB bandwidth for 1080p60";
-    } else {
-      mode.reason = "raw format: lowest decode latency if USB bandwidth holds";
-    }
-  }
-
-  std::ranges::sort(modes, [](const ModeCandidate& a, const ModeCandidate& b) { return a.score > b.score; });
-  modes.erase(std::unique(modes.begin(), modes.end(),
-                          [](const ModeCandidate& a, const ModeCandidate& b) {
-                            return a.size.width == b.size.width && a.size.height == b.size.height && a.fps == b.fps &&
-                                   a.format == b.format;
-                          }),
-              modes.end());
-  return modes;
 }
 
 } // namespace
@@ -171,9 +96,9 @@ void run_wizard(CliOptions& options) {
   options.video_device = device.path;
   log::info("wizard video=", options.video_device);
 
-  auto modes = collect_modes(device);
+  auto modes = rank_video_modes(device);
   if (modes.empty()) {
-    throw AppError("selected video device has no supported MJPEG/YUYV/NV12 modes");
+    throw AppError("selected video device has no supported H.264/MJPEG/YUYV/NV12 modes");
   }
   if (modes.size() > 8) {
     modes.resize(8);
@@ -206,8 +131,8 @@ void run_wizard(CliOptions& options) {
   options.audio_monitor = prompt_yes_no("Enable audio monitoring?", false);
   if (options.audio_monitor) {
     const auto audio_devices = list_audio_devices();
-    options.audio_input = choose_audio(filter_audio(audio_devices, "Audio/Source"), "Audio input source");
-    options.audio_output = choose_audio(filter_audio(audio_devices, "Audio/Sink"), "Audio output sink");
+    options.audio_input = choose_audio(filter_audio_devices(audio_devices, "Audio/Source"), "Audio input source");
+    options.audio_output = choose_audio(filter_audio_devices(audio_devices, "Audio/Sink"), "Audio output sink");
   }
 
   std::cout << "\nSelected\n";

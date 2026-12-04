@@ -101,7 +101,7 @@ static pw_properties* virtual_source_props(const std::string& name, uint32_t qua
 }
 
 AudioMonitor::AudioMonitor(AudioConfig config) : config_(std::move(config)) {
-  volume_.store(config_.volume);
+  set_volume(config_.volume);
   muted_.store(config_.muted);
   const auto clamped_delay = std::clamp(config_.delay_ms, -200, 200);
   const uint32_t base_buffer_frames = std::max<uint32_t>(sample_rate_ * std::max(config_.buffer_ms, 1U) / 1000U, 128U);
@@ -252,7 +252,9 @@ void AudioMonitor::stop() {
 
 void AudioMonitor::set_muted(bool muted) { muted_.store(muted); }
 
-void AudioMonitor::set_volume(float volume) { volume_.store(std::clamp(volume, 0.0F, 2.0F)); }
+void AudioMonitor::set_volume(float volume) {
+  volume_.store(std::isnan(volume) ? 1.0F : std::clamp(volume, 0.0F, 2.0F));
+}
 
 AudioStats AudioMonitor::stats() const {
   return {sample_rate_,
@@ -342,33 +344,16 @@ void AudioMonitor::input_process() {
 }
 
 void AudioMonitor::output_process() {
-  pw_buffer* buffer = pw_stream_dequeue_buffer(output_);
-  if (buffer == nullptr) {
-    return;
-  }
-  spa_buffer* spa_buffer = buffer->buffer;
-  if (spa_buffer->n_datas > 0 && spa_buffer->datas[0].data != nullptr && spa_buffer->datas[0].chunk != nullptr) {
-    auto* samples = static_cast<float*>(spa_buffer->datas[0].data);
-    const uint32_t max_bytes = spa_buffer->datas[0].maxsize;
-    const uint32_t max_frames = static_cast<uint32_t>(max_bytes / (sizeof(float) * channels_));
-    const uint32_t frames = static_cast<uint32_t>(
-        std::min<uint64_t>(max_frames, buffer->requested == 0 ? quantum_frames_ : buffer->requested));
-    if (config_.test_tone) {
-      write_test_tone(samples, frames);
-    } else {
-      read_samples(samples, frames);
-    }
-    output_frames_.fetch_add(frames);
-    buffer->size = frames;
-    spa_buffer->datas[0].chunk->offset = 0;
-    spa_buffer->datas[0].chunk->stride = static_cast<int32_t>(sizeof(float) * channels_);
-    spa_buffer->datas[0].chunk->size = frames * channels_ * sizeof(float);
-  }
-  pw_stream_queue_buffer(output_, buffer);
+  process_output_stream(output_, output_frames_, read_frame_, prebuffering_, true);
 }
 
 void AudioMonitor::virtual_source_process() {
-  pw_buffer* buffer = pw_stream_dequeue_buffer(virtual_source_);
+  process_output_stream(virtual_source_, virtual_source_frames_, virtual_read_frame_, virtual_prebuffering_, false);
+}
+
+void AudioMonitor::process_output_stream(pw_stream* stream, std::atomic<uint64_t>& frame_counter, uint64_t& read_frame,
+                                         bool& prebuffering, bool primary) {
+  pw_buffer* buffer = pw_stream_dequeue_buffer(stream);
   if (buffer == nullptr) {
     return;
   }
@@ -382,28 +367,33 @@ void AudioMonitor::virtual_source_process() {
     if (config_.test_tone) {
       write_test_tone(samples, frames);
     } else {
-      read_samples_for(samples, frames, virtual_read_frame_, virtual_prebuffering_, false);
+      read_samples_for(samples, frames, read_frame, prebuffering, primary);
+      if (primary) {
+        publish_stats();
+      }
     }
-    virtual_source_frames_.fetch_add(frames);
+    frame_counter.fetch_add(frames);
     buffer->size = frames;
     spa_buffer->datas[0].chunk->offset = 0;
     spa_buffer->datas[0].chunk->stride = static_cast<int32_t>(sizeof(float) * channels_);
     spa_buffer->datas[0].chunk->size = frames * channels_ * sizeof(float);
   }
-  pw_stream_queue_buffer(virtual_source_, buffer);
+  pw_stream_queue_buffer(stream, buffer);
 }
 
 void AudioMonitor::write_samples(const float* samples, uint32_t frames) {
+  const uint64_t keep = std::min<uint64_t>(target_delay_frames_, capacity_frames_ / 2U);
   for (uint32_t frame = 0; frame < frames; ++frame) {
-    const uint64_t oldest = virtual_source_ == nullptr ? read_frame_ : std::min(read_frame_, virtual_read_frame_);
-    if (write_frame_ - oldest >= capacity_frames_) {
-      const uint64_t buffered = write_frame_ - oldest;
-      const uint64_t keep = std::min<uint64_t>(target_delay_frames_, capacity_frames_ / 2U);
+    if (write_frame_ - read_frame_ >= capacity_frames_) {
+      const uint64_t buffered = write_frame_ - read_frame_;
       const uint64_t drop = buffered > keep ? buffered - keep : 1U;
-      const uint64_t new_oldest = oldest + drop;
-      read_frame_ = std::max(read_frame_, new_oldest);
-      virtual_read_frame_ = std::max(virtual_read_frame_, new_oldest);
+      read_frame_ += drop;
       overruns_ += drop;
+    }
+    if (!config_.virtual_source_name.empty() && write_frame_ - virtual_read_frame_ >= capacity_frames_) {
+      const uint64_t buffered = write_frame_ - virtual_read_frame_;
+      const uint64_t drop = buffered > keep ? buffered - keep : 1U;
+      virtual_read_frame_ += drop;
     }
     const uint64_t ring_frame = write_frame_ % capacity_frames_;
     for (uint32_t ch = 0; ch < channels_; ++ch) {
@@ -411,11 +401,6 @@ void AudioMonitor::write_samples(const float* samples, uint32_t frames) {
     }
     ++write_frame_;
   }
-  publish_stats();
-}
-
-void AudioMonitor::read_samples(float* samples, uint32_t frames) {
-  read_samples_for(samples, frames, read_frame_, prebuffering_, true);
   publish_stats();
 }
 
